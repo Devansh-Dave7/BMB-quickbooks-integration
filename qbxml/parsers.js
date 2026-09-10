@@ -94,6 +94,10 @@ async function parseCustomerQueryRs(xmlString) {
     name: safeGet(c, 'Name'),
     fullName: safeGet(c, 'FullName'),
     companyName: safeGet(c, 'CompanyName'),
+    // Primary contact on the QB customer record — used by the order-time
+    // caller identity soft-check (api/identity.js).
+    firstName: safeGet(c, 'FirstName'),
+    lastName: safeGet(c, 'LastName'),
     phone: safeGet(c, 'Phone'),
     email: safeGet(c, 'Email'),
     balance: parseFloat(safeGet(c, 'Balance', '0')) || 0,
@@ -133,6 +137,10 @@ async function parseCustomerAddRs(xmlString) {
     name: safeGet(c, 'Name'),
     fullName: safeGet(c, 'FullName'),
     companyName: safeGet(c, 'CompanyName'),
+    // Primary contact on the QB customer record — used by the order-time
+    // caller identity soft-check (api/identity.js).
+    firstName: safeGet(c, 'FirstName'),
+    lastName: safeGet(c, 'LastName'),
     phone: safeGet(c, 'Phone'),
     email: safeGet(c, 'Email'),
     balance: parseFloat(safeGet(c, 'Balance', '0')) || 0,

@@ -11,6 +11,7 @@ const {
   isCatalogValid, normalizeFabricatedName,
 } = require('./item-resolver');
 const callHistory = require('../db/call-history');
+const identity = require('./identity');
 
 const router = express.Router();
 
@@ -88,6 +89,35 @@ function resolvePriceLevelForCustomer(customerMatch, context) {
   });
 
   return priceLevel;
+}
+
+/**
+ * Option A caller-identity soft check (2026-09-10). Compares the name the
+ * caller gave against the matched QB customer's primary contact. Never
+ * rejects; the handler appends the IDENTITY memo line and flags the response
+ * on a mismatch. Every outcome is logged (identity_mismatch / identity_check)
+ * so ops can audit by call_id. The on-file contact name goes to the log and
+ * the QB memo only — never into the response Sophia reads.
+ */
+function runIdentityCheck(body, match, callId, context) {
+  if (!match) return null;
+  const claimedName = identity.resolveClaimedName(body);
+  const check = identity.checkCallerIdentity({ claimedName, customer: match.customer });
+  log.logEvent({
+    event: check.status === 'mismatch' ? 'identity_mismatch' : 'identity_check',
+    call_id: callId || null,
+    detail: {
+      context,
+      status: check.status,
+      matched_via: check.matched_via,
+      customer: match.customer.name,
+      matched_on: match.matched_on,
+      claimed_name: check.claimed_name,
+      contact_name: check.contact_name,
+      phone: pricing.normalizePhone(body.customer_phone),
+    },
+  });
+  return check;
 }
 
 /**
@@ -359,12 +389,14 @@ router.post('/order', validate(validateOrderPayload), (req, res) => {
   let resolvedCustomerName = customer_name;
   let customerMatch = null;
   let matchIsExact = false;
+  let identityCheck = null;
   if (!customer_ref) {
     const match = findCustomerForOrder(customer_name, company_name, customer_phone);
     if (match) {
       customerMatch = match.customer;
       matchIsExact = match.isExact;
       resolvedCustomerName = customerMatch.full_name || customerMatch.name;
+      identityCheck = runIdentityCheck(req.body, match, call_id, 'order_creation');
     }
   }
 
@@ -397,6 +429,19 @@ router.post('/order', validate(validateOrderPayload), (req, res) => {
 
   // Resolve combined system names into individual QB parts
   const resolvedItems = resolveOrderItems(validatedItems, priceLevel);
+
+  // Identity soft flag (Option A): never blocks. Lands at the front of the
+  // memo via the STAFF FOLLOWUP NEEDED prefix so ops verifies authorization.
+  // staff_followup_recorded stays tied to ITEM notes only — n8n uses it to
+  // tell the caller "items were noted for follow-up", which must not fire
+  // for an identity note the caller is never told about.
+  const itemFollowupRecorded = !!staff_followup_notes;
+  if (identityCheck && identityCheck.status === 'mismatch') {
+    const note = identity.formatIdentityNote(identityCheck);
+    staff_followup_notes = staff_followup_notes
+      ? `${String(staff_followup_notes).trim()}; ${note}`
+      : note;
+  }
 
   const baseMemo = memo || 'Phone order via Sophia AI';
   const finalMemo = staff_followup_notes
@@ -442,8 +487,13 @@ router.post('/order', validate(validateOrderPayload), (req, res) => {
     response.customer_queue_id = customerQueueId;
   }
 
-  if (staff_followup_notes) {
+  if (itemFollowupRecorded) {
     response.staff_followup_recorded = true;
+  }
+
+  if (identityCheck) {
+    response.identity_check = identityCheck.status;
+    if (identityCheck.status === 'mismatch') response.identity_flagged = true;
   }
 
   if (autoFollowupItems.length > 0) {
@@ -503,12 +553,14 @@ router.post('/invoice', validate(validateOrderPayload), (req, res) => {
   let resolvedCustomerName = customer_name;
   let customerMatch = null;
   let matchIsExact = false;
+  let identityCheck = null;
   if (!customer_ref) {
     const match = findCustomerForOrder(customer_name, company_name, customer_phone);
     if (match) {
       customerMatch = match.customer;
       matchIsExact = match.isExact;
       resolvedCustomerName = customerMatch.full_name || customerMatch.name;
+      identityCheck = runIdentityCheck(req.body, match, call_id, 'invoice_creation');
     }
   }
 
@@ -539,6 +591,19 @@ router.post('/invoice', validate(validateOrderPayload), (req, res) => {
 
   // Resolve combined system names into individual QB parts
   const resolvedItems = resolveOrderItems(validatedItems, priceLevel);
+
+  // Identity soft flag (Option A): never blocks. Lands at the front of the
+  // memo via the STAFF FOLLOWUP NEEDED prefix so ops verifies authorization.
+  // staff_followup_recorded stays tied to ITEM notes only — n8n uses it to
+  // tell the caller "items were noted for follow-up", which must not fire
+  // for an identity note the caller is never told about.
+  const itemFollowupRecorded = !!staff_followup_notes;
+  if (identityCheck && identityCheck.status === 'mismatch') {
+    const note = identity.formatIdentityNote(identityCheck);
+    staff_followup_notes = staff_followup_notes
+      ? `${String(staff_followup_notes).trim()}; ${note}`
+      : note;
+  }
 
   const baseMemo = memo || 'Phone order via Sophia AI';
   const finalMemo = staff_followup_notes
@@ -583,8 +648,13 @@ router.post('/invoice', validate(validateOrderPayload), (req, res) => {
     invoiceResponse.customer_queue_id = customerQueueId;
   }
 
-  if (staff_followup_notes) {
+  if (itemFollowupRecorded) {
     invoiceResponse.staff_followup_recorded = true;
+  }
+
+  if (identityCheck) {
+    invoiceResponse.identity_check = identityCheck.status;
+    if (identityCheck.status === 'mismatch') invoiceResponse.identity_flagged = true;
   }
 
   if (autoFollowupItems.length > 0) {
@@ -865,7 +935,15 @@ router.get('/pricing/_/resolve-customer', (req, res) => {
       full_name: match.customer.full_name,
       company_name: match.customer.company_name,
       matched_on: match.matched_on,
+      // Diagnostic endpoint only (not on the pricing path Sophia reads).
+      contact_name: identity.contactNameOf(match.customer),
     };
+
+    if (personName) {
+      const check = identity.checkCallerIdentity({ claimedName: personName, customer: match.customer });
+      out.lookup.identity_check = check.status;
+      out.lookup.identity_flagged = check.status === 'mismatch';
+    }
 
     if (match.customer.price_level_list_id) {
       const pl = cache.getPriceLevelByListId(match.customer.price_level_list_id);

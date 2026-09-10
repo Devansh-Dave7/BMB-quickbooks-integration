@@ -25,6 +25,8 @@ const customerQueryRsXml = `<?xml version="1.0" ?>
     <Name>Acme Corp</Name>
     <FullName>Acme Corp</FullName>
     <CompanyName>Acme Corporation</CompanyName>
+    <FirstName>Wile</FirstName>
+    <LastName>Coyote</LastName>
     <Phone>555-0100</Phone>
     <Email>acme@example.com</Email>
     <Balance>1500.00</Balance>
@@ -193,6 +195,8 @@ describe('parseCustomerQueryRs', () => {
     assert.equal(customers.length, 1);
     const c = customers[0];
     assert.equal(c.listId, '80000001-1234');
+    assert.equal(c.firstName, 'Wile');
+    assert.equal(c.lastName, 'Coyote');
     assert.equal(c.name, 'Acme Corp');
     assert.equal(c.companyName, 'Acme Corporation');
     assert.equal(c.phone, '555-0100');

@@ -225,6 +225,43 @@ function migrateSchema(db) {
   if (!syncCols.includes('call_id')) {
     db.exec("ALTER TABLE sync_log ADD COLUMN call_id TEXT");
   }
+
+  // Identity soft-check (2026-09-10): the QB primary contact (FirstName /
+  // LastName on CustomerRet) was only ever stored inside raw_data. Promote
+  // it to columns so order-time checks and diagnostics can read it without
+  // parsing JSON per row, and backfill from raw_data on the first boot.
+  let contactColsAdded = false;
+  if (!colNames.includes('contact_first_name')) {
+    db.exec("ALTER TABLE customer_cache ADD COLUMN contact_first_name TEXT");
+    contactColsAdded = true;
+  }
+  if (!colNames.includes('contact_last_name')) {
+    db.exec("ALTER TABLE customer_cache ADD COLUMN contact_last_name TEXT");
+    contactColsAdded = true;
+  }
+  if (contactColsAdded) {
+    const n = backfillContactNames(db);
+    if (n > 0) console.log(`[SCHEMA] Backfilled contact names on ${n} cached customers`);
+  }
+}
+
+/**
+ * Populate contact_first_name / contact_last_name from raw_data for rows
+ * that have neither set. Idempotent; safe to re-run. Only string values are
+ * taken — xml2js can hand back objects for oddly-shaped nodes.
+ */
+function backfillContactNames(db) {
+  const res = db.prepare(`
+    UPDATE customer_cache
+    SET contact_first_name = CASE WHEN json_type(raw_data, '$.FirstName') = 'text'
+                                  THEN json_extract(raw_data, '$.FirstName') END,
+        contact_last_name  = CASE WHEN json_type(raw_data, '$.LastName') = 'text'
+                                  THEN json_extract(raw_data, '$.LastName') END
+    WHERE raw_data IS NOT NULL AND json_valid(raw_data)
+      AND contact_first_name IS NULL AND contact_last_name IS NULL
+      AND (json_type(raw_data, '$.FirstName') = 'text' OR json_type(raw_data, '$.LastName') = 'text')
+  `).run();
+  return Number(res.changes || 0);
 }
 
 function closeDb() {
@@ -234,4 +271,4 @@ function closeDb() {
   }
 }
 
-module.exports = { getDb, closeDb };
+module.exports = { getDb, closeDb, backfillContactNames };

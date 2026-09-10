@@ -462,12 +462,14 @@ function getInventorySyncTime() {
 function upsertCustomer(customer) {
   const db = getDb();
   const plRef = customer.priceLevelRef || {};
+  const contact = extractContactNames(customer);
   db.prepare(`
     INSERT INTO customer_cache
       (list_id, name, full_name, company_name, phone, email, balance,
        credit_limit, terms, is_active, billing_address, shipping_address,
-       price_level_list_id, price_level_name, raw_data, synced_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))
+       price_level_list_id, price_level_name, contact_first_name, contact_last_name,
+       raw_data, synced_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))
     ON CONFLICT(list_id) DO UPDATE SET
       name = excluded.name,
       full_name = excluded.full_name,
@@ -482,6 +484,8 @@ function upsertCustomer(customer) {
       shipping_address = excluded.shipping_address,
       price_level_list_id = excluded.price_level_list_id,
       price_level_name = excluded.price_level_name,
+      contact_first_name = excluded.contact_first_name,
+      contact_last_name = excluded.contact_last_name,
       raw_data = excluded.raw_data,
       synced_at = datetime('now')
   `).run(
@@ -499,8 +503,28 @@ function upsertCustomer(customer) {
     customer.shippingAddress ? JSON.stringify(customer.shippingAddress) : null,
     plRef.listId || null,
     plRef.fullName || null,
+    contact.first,
+    contact.last,
     customer.rawData ? JSON.stringify(customer.rawData) : null
   );
+}
+
+/**
+ * Primary contact (FirstName/LastName) for a customer being upserted.
+ * Parser-supplied firstName/lastName win; otherwise fall back to the raw
+ * CustomerRet so callers that only pass rawData still populate the columns.
+ */
+function extractContactNames(customer) {
+  const raw = customer.rawData && typeof customer.rawData === 'object' ? customer.rawData : {};
+  const pick = (explicit, rawVal) => {
+    if (explicit != null && String(explicit).trim()) return String(explicit).trim();
+    if (typeof rawVal === 'string' && rawVal.trim()) return rawVal.trim();
+    return null;
+  };
+  return {
+    first: pick(customer.firstName, raw.FirstName),
+    last: pick(customer.lastName, raw.LastName),
+  };
 }
 
 /**

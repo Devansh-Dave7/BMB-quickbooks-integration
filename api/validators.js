@@ -1,7 +1,26 @@
 /**
- * Validate a POST /api/order or POST /api/invoice request body.
+ * True when the body is a follow-up-only request: no items at all, but a
+ * non-empty staff_followup_notes. Callers who need something other than
+ * materials (proof-of-purchase / manufacture-date documents, warranty or
+ * billing questions, catalog misses with nothing else to order) land here.
+ * POST /api/order records these as follow-up tickets instead of rejecting
+ * them — before 2026-12-02 they bounced with "items[] is empty" and the
+ * caller's request was silently lost (2026-11-30 call).
  */
-function validateOrderPayload(body) {
+function isFollowupOnlyRequest(body) {
+  if (!body || typeof body !== 'object') return false;
+  const noItems = body.items == null || (Array.isArray(body.items) && body.items.length === 0);
+  const notes = typeof body.staff_followup_notes === 'string' ? body.staff_followup_notes.trim() : '';
+  return noItems && notes.length > 0;
+}
+
+/**
+ * Validate a POST /api/order or POST /api/invoice request body.
+ *
+ * `allowFollowupOnly` (POST /api/order only) accepts an empty items[] when
+ * staff_followup_notes carries the caller's request. Invoices always need items.
+ */
+function validateOrderPayload(body, { allowFollowupOnly = false } = {}) {
   const errors = [];
 
   if (!body || typeof body !== 'object') {
@@ -12,11 +31,15 @@ function validateOrderPayload(body) {
     errors.push('customer_name is required and must be a string');
   }
 
-  if (!Array.isArray(body.items) || body.items.length === 0) {
+  if (allowFollowupOnly && isFollowupOnlyRequest(body)) {
+    // Follow-up ticket: nothing to validate on items.
+  } else if (!Array.isArray(body.items) || body.items.length === 0) {
     errors.push(
       'items[] is empty — call lookup_part for each material the caller mentioned, ' +
       'put the qb_item_name from each [QB_DATA] block into items[], and resubmit. ' +
-      'Anything still unmatched goes into staff_followup_notes.'
+      'Anything still unmatched goes into staff_followup_notes. If the caller needs no ' +
+      'materials at all (documents, warranty, billing or any other non-order request), ' +
+      'resubmit with items: [] and the full request written in staff_followup_notes.'
     );
   } else {
     body.items.forEach((item, i) => {
@@ -137,8 +160,29 @@ function validateInventoryAddPayload(body) {
   return errors;
 }
 
+/** POST /api/order: same as validateOrderPayload, plus follow-up-only requests. */
+function validateOrderOrFollowupPayload(body) {
+  return validateOrderPayload(body, { allowFollowupOnly: true });
+}
+
+/**
+ * Collapse ASR-spaced emails ("jane q doe@example.com" -> "janeqdoe@example.com").
+ * Only touches strings that become a plausible single address once whitespace
+ * is removed; anything else is returned trimmed and otherwise untouched.
+ */
+function normalizeEmail(raw) {
+  if (typeof raw !== 'string') return raw;
+  const trimmed = raw.trim();
+  const collapsed = trimmed.replace(/\s+/g, '');
+  if (/^[^@\s]+@[^@\s]+\.[A-Za-z]{2,}$/.test(collapsed)) return collapsed.toLowerCase();
+  return trimmed;
+}
+
 module.exports = {
   validateOrderPayload,
+  validateOrderOrFollowupPayload,
+  isFollowupOnlyRequest,
+  normalizeEmail,
   validateQueryPayload,
   validateInventoryAddPayload,
 };

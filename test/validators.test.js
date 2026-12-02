@@ -1,7 +1,10 @@
 const { describe, it } = require('node:test');
 const assert = require('node:assert/strict');
 
-const { validateOrderPayload, validateQueryPayload } = require('../api/validators');
+const {
+  validateOrderPayload, validateOrderOrFollowupPayload, isFollowupOnlyRequest, normalizeEmail,
+  validateQueryPayload,
+} = require('../api/validators');
 
 describe('validateOrderPayload', () => {
   it('passes valid payload', () => {
@@ -25,6 +28,39 @@ describe('validateOrderPayload', () => {
   it('rejects empty items array', () => {
     const errors = validateOrderPayload({ customer_name: 'Acme', items: [] });
     assert.ok(errors.some(e => e.includes('items')));
+  });
+
+  it('rejects empty items + notes when follow-up-only is not allowed (invoice path)', () => {
+    const errors = validateOrderPayload({ customer_name: 'Acme', items: [], staff_followup_notes: 'Needs docs' });
+    assert.ok(errors.some(e => e.includes('items')));
+  });
+
+  it('accepts empty items + notes on the order path (follow-up-only)', () => {
+    const body = { customer_name: 'Acme', items: [], staff_followup_notes: 'Needs proof of purchase' };
+    assert.equal(validateOrderOrFollowupPayload(body).length, 0);
+    assert.equal(isFollowupOnlyRequest(body), true);
+  });
+
+  it('still rejects empty items + blank notes on the order path', () => {
+    const errors = validateOrderOrFollowupPayload({ customer_name: 'Acme', items: [], staff_followup_notes: '   ' });
+    assert.ok(errors.some(e => e.includes('items[] is empty')));
+  });
+
+  it('follow-up-only still requires customer_name', () => {
+    const errors = validateOrderOrFollowupPayload({ items: [], staff_followup_notes: 'Needs docs' });
+    assert.ok(errors.some(e => e.includes('customer_name')));
+  });
+
+  it('isFollowupOnlyRequest is false when items are present', () => {
+    assert.equal(isFollowupOnlyRequest({ items: [{ name: 'X' }], staff_followup_notes: 'n' }), false);
+  });
+
+  it('normalizeEmail collapses ASR-spaced addresses', () => {
+    assert.equal(normalizeEmail('jane q doe@example.com'), 'janeqdoe@example.com');
+    assert.equal(normalizeEmail(' Bob@Example.COM '), 'bob@example.com');
+    assert.equal(normalizeEmail('not an email'), 'not an email');
+    assert.equal(normalizeEmail(''), '');
+    assert.equal(normalizeEmail(undefined), undefined);
   });
 
   it('requires item name', () => {

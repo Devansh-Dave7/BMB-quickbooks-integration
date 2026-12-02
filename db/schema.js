@@ -132,6 +132,26 @@ function initTables(db) {
       created_at TEXT DEFAULT (datetime('now'))
     );
 
+    -- Follow-up-only requests from Sophia: callers who need a human but no
+    -- materials (documents, warranty / billing questions, catalog misses).
+    -- No QB transaction is created; ops works these from Slack and
+    -- GET /api/followups. Kept indefinitely (low volume, audit trail).
+    CREATE TABLE IF NOT EXISTS followup_requests (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      call_id TEXT,
+      customer_name TEXT,
+      company_name TEXT,
+      customer_phone TEXT,
+      customer_email TEXT,
+      notes TEXT NOT NULL,
+      is_urgent INTEGER NOT NULL DEFAULT 0,
+      status TEXT NOT NULL DEFAULT 'open',
+      created_at TEXT DEFAULT (datetime('now'))
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_followup_created
+      ON followup_requests(created_at);
+
     -- Pricing metadata (static product info, joined with inventory_cache for live QB prices)
     CREATE TABLE IF NOT EXISTS pricing_metadata (
       id INTEGER PRIMARY KEY AUTOINCREMENT,

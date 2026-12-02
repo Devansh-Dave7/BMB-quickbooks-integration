@@ -1,6 +1,9 @@
 const express = require('express');
 const { apiKeyAuth, validate, errorHandler } = require('./middleware');
-const { validateOrderPayload, validateQueryPayload, validateInventoryAddPayload } = require('./validators');
+const {
+  validateOrderPayload, validateOrderOrFollowupPayload, isFollowupOnlyRequest, normalizeEmail,
+  validateQueryPayload, validateInventoryAddPayload,
+} = require('./validators');
 const queue = require('../db/queue');
 const cache = require('../db/cache');
 const pricing = require('../db/pricing');
@@ -11,6 +14,7 @@ const {
   isCatalogValid, normalizeFabricatedName,
 } = require('./item-resolver');
 const callHistory = require('../db/call-history');
+const followups = require('../db/followups');
 const identity = require('./identity');
 
 const router = express.Router();
@@ -352,11 +356,42 @@ function rescueAndPartitionItems(items, existingFollowupNotes, opts = {}) {
 
 // ─── POST /api/order — Queue a sales order ──────────────────────
 
-router.post('/order', validate(validateOrderPayload), (req, res) => {
+router.post('/order', validate(validateOrderOrFollowupPayload), (req, res) => {
   const { customer_name, customer_ref, po_number, items, memo, callback_url,
-    is_new_customer, company_name, customer_phone, customer_email, first_name, last_name,
+    is_new_customer, company_name, customer_phone, first_name, last_name,
     call_id } = req.body;
+  const customer_email = normalizeEmail(req.body.customer_email);
   let { staff_followup_notes } = req.body;
+
+  // Follow-up-only request (no items, notes present): record it for ops and
+  // return 202 without touching QuickBooks. No CustomerAdd either — a caller
+  // asking for documents is not necessarily a new wholesale account.
+  if (isFollowupOnlyRequest(req.body)) {
+    const notes = String(staff_followup_notes).trim();
+    const isUrgent = req.body.is_urgent === true || /^\s*URGENT\b/i.test(memo || '');
+    const followupId = followups.recordFollowup({
+      call_id,
+      customer_name,
+      company_name,
+      customer_phone,
+      customer_email,
+      notes,
+      is_urgent: isUrgent,
+    });
+    log.logEvent({
+      event: 'followup_only_recorded',
+      call_id,
+      detail: { followup_id: followupId, customer_name, company_name, customer_phone, customer_email, notes },
+    });
+    return res.status(202).json({
+      status: 'followup_recorded',
+      followup_id: followupId,
+      reference: `FU-${followupId}`,
+      staff_followup_recorded: true,
+      customer_email: customer_email || null,
+      message: 'No order was created. The request was recorded for the BMB team to follow up.',
+    });
+  }
 
   const rescue = rescueAndPartitionItems(items, staff_followup_notes, { call_id });
   if (rescue.reject) {
@@ -1145,6 +1180,14 @@ router.get('/admin/call-history/:call_id', (req, res) => {
     hit_count: hits.length,
     hits,
   });
+});
+
+// ─── GET /api/followups?limit=50 — Follow-up-only requests from Sophia ────
+
+router.get('/followups', (req, res) => {
+  const limit = Math.min(Math.max(parseInt(req.query.limit, 10) || 50, 1), 500);
+  const rows = followups.getRecentFollowups(limit);
+  res.json({ count: rows.length, followups: rows });
 });
 
 // ─── POST /api/admin/call-history/cleanup?days=14 — Prune old hits ────

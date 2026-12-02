@@ -152,6 +152,61 @@ describe('REST API routes', () => {
     assert.equal(res.statusCode, 400);
   });
 
+  // ─── Follow-up-only requests (2026-12-02) ──
+
+  it('POST /api/order with empty items + notes -> 202 followup_recorded, no QB queue', async () => {
+    const res = await makeRequest(port, 'POST', '/api/order', {
+      headers: { 'x-api-key': API_KEY },
+      body: {
+        customer_name: 'Test Homeowner',
+        items: [],
+        is_new_customer: true,
+        customer_phone: '5555550123',
+        customer_email: 'jane q doe@example.com',
+        staff_followup_notes: 'Proof of purchase + manufacture dates for model ABC123-50',
+        call_id: 'call_test_followup',
+      },
+    });
+    assert.equal(res.statusCode, 202);
+    assert.equal(res.body.status, 'followup_recorded');
+    assert.equal(res.body.staff_followup_recorded, true);
+    assert.ok(res.body.followup_id > 0);
+    assert.equal(res.body.reference, `FU-${res.body.followup_id}`);
+    assert.equal(res.body.customer_email, 'janeqdoe@example.com');
+
+    // Nothing queued for QuickBooks — not even a CustomerAdd.
+    const { getDb } = require('../db/schema');
+    const queued = getDb().prepare('SELECT COUNT(*) AS n FROM request_queue').get();
+    assert.equal(queued.n, 0);
+
+    const list = await makeRequest(port, 'GET', '/api/followups', { headers: { 'x-api-key': API_KEY } });
+    assert.equal(list.statusCode, 200);
+    assert.equal(list.body.count, 1);
+    const row = list.body.followups[0];
+    assert.equal(row.call_id, 'call_test_followup');
+    assert.equal(row.customer_phone, '5555550123');
+    assert.equal(row.customer_email, 'janeqdoe@example.com');
+    assert.ok(row.notes.includes('ABC123-50'));
+    assert.equal(row.status, 'open');
+  });
+
+  it('POST /api/order follow-up-only picks up URGENT from the memo', async () => {
+    await makeRequest(port, 'POST', '/api/order', {
+      headers: { 'x-api-key': API_KEY },
+      body: { customer_name: 'Acme', items: [], memo: 'URGENT - System Down | Phone order via Sophia AI', staff_followup_notes: 'No cooling, needs a callback' },
+    });
+    const list = await makeRequest(port, 'GET', '/api/followups', { headers: { 'x-api-key': API_KEY } });
+    assert.equal(list.body.followups[0].is_urgent, 1);
+  });
+
+  it('POST /api/invoice with empty items + notes is still rejected', async () => {
+    const res = await makeRequest(port, 'POST', '/api/invoice', {
+      headers: { 'x-api-key': API_KEY },
+      body: { customer_name: 'Acme', items: [], staff_followup_notes: 'Needs docs' },
+    });
+    assert.equal(res.statusCode, 400);
+  });
+
   // ─── Fix 1: lookup_part evidence gate ────────────────────────
 
   it('Fix 1: parts/search with call_id records hits to call_lookup_history', async () => {

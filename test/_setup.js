@@ -43,6 +43,7 @@ function clearAllTables() {
   db.exec('DELETE FROM sync_log');
   db.exec('DELETE FROM pricing_metadata');
   db.exec('DELETE FROM call_lookup_history');
+  db.exec('DELETE FROM followup_requests');
 }
 
 /**
